@@ -47,6 +47,14 @@ That's the setup. The first time it shows a QR code: scan it, the panel closes b
 
 `pi --remote` shares a single running Pi process without turning on the machine switch. By default the phone follows that process across `/new` and `/resume`.
 
+### Choose what reaches the phone
+
+Start Pi with `PI_MOBILE_DISCLOSURE=conversation PI_MOBILE_SHARING=explicit pi`, then run `/remote share`. These are **independent** controls: disclosure limits what this process publishes, not which conversations join. Unset `PI_MOBILE_DISCLOSURE` or use `full` for the original behavior. Other values select the narrower profile.
+
+The conversation profile sends completed user and assistant text, progress and actionable dialogs (including questions and options). The phone can send messages, answer and interrupt. It sees a generated conversation label instead of the workspace path, name or session ID. No token stream, thinking, tools, images, shell records, summaries, custom records, terminal notices or rich push previews are published. Voice and other agent requests outside this set are unavailable, even if the client shows controls for them.
+
+Filtering runs before events enter the hub replay buffer and before history is paginated. It **does not** clear older full-profile events or restrict other processes, machine metadata, device administration or agent tool permissions. Use a fresh hub and configure every process for a clean start. Text and dialogs can still contain sensitive details, including tool output quoted by the assistant or messages inserted by extensions. This is not a secret detector.
+
 ### Share one conversation at a time
 
 Start Pi with `PI_MOBILE_SHARING=explicit pi`. This process starts private, ignoring both the machine switch and `--remote`. For this behavior everywhere, set the variable for **every** Pi launch. Other processes keep their own behavior. Unset the variable or set it to `machine` for the default.
