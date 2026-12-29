@@ -300,8 +300,11 @@ export class Hub {
 				this.publish(agentId, { type: "info", info: msg.info });
 			} else if (msg.t === "presence") {
 				this.lastPresence = Date.now();
+			} else if (msg.t === "genericAttention" && agentId) {
+				// Rebuild here: no supplied content or routing identifiers, even inside sealed pushes.
+				void this.attention({ title: "pi", body: "New activity" }, true);
 			} else if (msg.t === "attention" && agentId) {
-				void this.attention(agentId, msg);
+				void this.attention({ title: String(msg.title ?? "pi"), body: String(msg.body ?? ""), agent: agentId, machine: this.machine.id }, msg.urgent);
 			} else if (msg.t === "ev" && agentId) {
 				const ev = msg.ev as AgentEvent;
 				const conn = this.agents.get(agentId);
@@ -373,14 +376,13 @@ export class Hub {
 	 * Lock-screen notification to every subscribed device. The payload is encrypted to each browser
 	 * (RFC 8291), so the push service sees neither the session name nor the text.
 	 */
-	private async attention(agent: string, msg: { title?: string; body?: string; urgent?: boolean }): Promise<void> {
+	private async attention(payload: { title: string; body: string; agent?: string; machine?: string }, urgent?: boolean): Promise<void> {
 		if (Date.now() - this.lastPresence < PRESENCE_MS) return; // you are at a terminal here
-		const payload = { title: String(msg.title ?? "pi"), body: String(msg.body ?? ""), agent, machine: this.machine.id };
 		await Promise.all<unknown>([
 			...this.push.entries().map(async ([id, sub]) => {
 				if (!this.devices.get(id)) return this.push.set(id, undefined);
 				const send = this.opts.sendPush ?? sendPush;
-				if ((await send(sub, payload, this.push.vapid, msg.urgent ? "high" : "normal")) === "gone") this.push.set(id, undefined);
+				if ((await send(sub, payload, this.push.vapid, urgent ? "high" : "normal")) === "gone") this.push.set(id, undefined);
 			}),
 			// iPhone app: Apple sees a generic alert; the text is sealed to the device key (each machine sends its own).
 			...this.push.apnsEntries().map(async ([id, token]) => {
@@ -389,14 +391,14 @@ export class Hub {
 				const apns = this.apnsClient();
 				if (!apns) return;
 				const sealed = seal(unb64u(device.key), payload);
-				if ((await apns.send(token, { sealed, urgent: msg.urgent })) === "gone") this.push.setApns(id, undefined);
+				if ((await apns.send(token, { sealed, urgent })) === "gone") this.push.setApns(id, undefined);
 			}),
 			// App Store app: the same sealed payload through the push relay; 410 means the cap is dead.
 			...this.push.relayEntries().map(async ([id, target]) => {
 				const device = this.devices.get(id);
 				if (!device) return this.push.setRelay(id, undefined);
 				const sealed = seal(unb64u(device.key), payload);
-				if ((await this.relayClient.send(target, { sealed, urgent: msg.urgent })) === "gone") this.push.setRelay(id, undefined);
+				if ((await this.relayClient.send(target, { sealed, urgent })) === "gone") this.push.setRelay(id, undefined);
 			}),
 		]);
 	}

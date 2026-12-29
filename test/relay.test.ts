@@ -106,6 +106,11 @@ test("attention reaches relay caps with only sealed text; push RPC validates; 41
 		assert.ok(!(calls[0]!.init.body as string).includes("proj asks"));
 		assert.deepEqual(open(phone.key, body.sealed)?.value, { title: "proj asks", body: "Allow rm?", agent: "A", machine: h.machine.id });
 
+		link.send({ t: "genericAttention" });
+		await until(() => calls.length === 2);
+		const generic = JSON.parse(calls[1]!.init.body as string);
+		assert.deepEqual(open(phone.key, generic.sealed)?.value, { title: "pi", body: "New activity" });
+
 		status = 410;
 		link.send({ t: "attention", title: "again", body: "x" });
 		await until(() => push.relayEntries().length === 0);

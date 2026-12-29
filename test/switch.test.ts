@@ -188,6 +188,8 @@ test("conversation disclosure filters registration, pages, live events, replay a
 	await h.fire("message_update", { message: assistant, assistantMessageEvent: { type: "thinking_delta", delta: "HIDDEN_STREAM", contentIndex: 0 } });
 	await h.fire("tool_execution_start", { toolCallId: "t1", toolName: "HIDDEN_TOOL", args: { path: "HIDDEN_PATH" } });
 	h.ctx.ui.notify("HIDDEN_NOTICE");
+	const { HubLink } = await import("../src/link.ts");
+	const outbound = t.mock.method(HubLink.prototype, "send");
 	const decision = h.ctx.ui.confirm("Continue?", "Proceed with the test?");
 	await until(() => phone.events.some((e) => e.type === "prompt"));
 	const page = await call("snapshot", { limit: 1 });
@@ -204,6 +206,10 @@ test("conversation disclosure filters registration, pages, live events, replay a
 	assert.equal(older.items[0].images, 0);
 	await call("answer", { id: page.prompts[0].id, value: true });
 	assert.equal(await decision, true);
+	await h.fire("ui_prompt_start", { kind: "editor", title: "HIDDEN_TERMINAL" });
+	await h.fire("ui_prompt_end", { kind: "editor" });
+	const alerts = outbound.mock.calls.map((c) => c.arguments[0] as any).filter((m) => /attention/i.test(m.t));
+	assert.deepEqual(alerts, [{ t: "genericAttention" }, { t: "genericAttention" }]);
 	await call("send", { text: "Continue" });
 	assert.deepEqual(h.received, ["Continue"]);
 	h.ctx.abort = () => { throw new Error("HIDDEN_RUNTIME_ERROR"); };

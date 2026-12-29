@@ -55,6 +55,10 @@ The conversation profile sends completed user and assistant text, progress and a
 
 Filtering runs before events enter the hub replay buffer and before history is paginated. It **does not** clear older full-profile events or restrict other processes, machine metadata, device administration or agent tool permissions. Use a fresh hub and configure every process for a clean start. Text and dialogs can still contain sensitive details, including tool output quoted by the assistant or messages inserted by extensions. This is not a secret detector.
 
+With notifications enabled, the conversation profile sends **pi — New activity** for questions and terminal input requests. No preview, machine ID or session ID is included, even inside the encrypted alert. Web notifications share one tag and open or focus the app without selecting a conversation. Recent desktop typing still suppresses alerts. A long turn ending is not treated as an assignment finishing.
+
+The hub must also support generic alerts. Older hubs ignore them rather than sending a detailed fallback. This setting does not change notifications from other processes, machine pairing offers or the full profile.
+
 ### Share one conversation at a time
 
 Start Pi with `PI_MOBILE_SHARING=explicit pi`. This process starts private, ignoring both the machine switch and `--remote`. For this behavior everywhere, set the variable for **every** Pi launch. Other processes keep their own behavior. Unset the variable or set it to `machine` for the default.
