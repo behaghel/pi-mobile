@@ -236,6 +236,14 @@ test("attention reaches subscribed devices as Web Push; dead and revoked subscri
 		assert.deepEqual(sent.find((x) => x.endpoint.endsWith("/a")), { endpoint: "https://push.example/a", payload: { title: "proj asks", body: "Allow rm?", agent: "A", machine: h.machine.id }, urgency: "high" });
 		await until(() => push.entries().length === 1);
 
+		link.send({ t: "genericAttention", title: "private project", body: "private question" });
+		await until(() => sent.length === 3);
+		assert.deepEqual(sent[2], { endpoint: "https://push.example/a", payload: { title: "pi", body: "New activity" }, urgency: "high" });
+		link.send({ t: "presence" });
+		link.send({ t: "genericAttention" });
+		await link.request("status"); // same channel: the hub has now processed both messages
+		assert.equal(sent.length, 3, "recent desktop presence also suppresses generic alerts");
+
 		await a.rpc("revoke", { ids: [a.d] });
 		assert.equal(push.entries().length, 0, "revoking a device drops its subscription");
 	} finally {

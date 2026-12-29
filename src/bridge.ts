@@ -152,8 +152,11 @@ export class Bridge {
 
 	/** Asks the hub to notify subscribed phones, including locked ones. */
 	private attention(event: string, body: string, urgent: boolean): void {
-		// No rich push previews in this profile, even for an already subscribed phone.
-		if (this.conversation) return;
+		if (this.conversation) {
+			// A separate signal: older hubs ignore it instead of attaching routing IDs.
+			if (urgent) this.link.send({ t: "genericAttention" });
+			return;
+		}
 		const name = this.info().name;
 		const short = name.length > 40 ? `${name.slice(0, 39)}…` : name;
 		this.link.send({ t: "attention", title: `${short} ${event}`, body, urgent });

@@ -214,6 +214,11 @@ test("attention reaches iPhone tokens with a generic alert and the text sealed t
 		assert.equal(sent[0].msg.urgent, true);
 		assert.deepEqual(open(phone.key, sent[0].msg.sealed)?.value, { title: "proj asks", body: "Allow rm?", agent: "A", machine: h.machine.id });
 		await until(() => push.apnsEntries().length === 0);
+		await phone.rpc("push", { apns: { token: TOKEN } });
+		link.send({ t: "genericAttention" });
+		await until(() => sent.length === 2);
+		assert.deepEqual(open(phone.key, sent[1].msg.sealed)?.value, { title: "pi", body: "New activity" });
+		await until(() => push.apnsEntries().length === 0);
 	} finally {
 		link.stop();
 		hub.close();
