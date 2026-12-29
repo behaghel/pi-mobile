@@ -1,10 +1,11 @@
 // pi-mobile: continue pi sessions from a phone.
 //
-// One switch for the whole machine: `/remote` in any pi shares every pi session on this computer
+// By default, one switch for the whole machine: `/remote` in any pi shares every pi session on this computer
 // (running ones join within seconds, new ones on start) and shows a pairing QR code until a phone
 // is paired.
 //
 //   /remote            connect this machine; QR if no phone is paired yet, otherwise status
+//   /remote share      in explicit mode only, share this conversation until it changes
 //   /remote pair       pair another device
 //   /remote off        stop sharing: this session only, or every session on the machine
 //   /remote devices    paired devices; pick one to revoke
@@ -18,6 +19,7 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@e
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { apnsKeyProblem } from "./apns.ts";
 import { Bridge } from "./bridge.ts";
+import { randomId } from "./crypto.ts";
 import { registerHerdrBlocked } from "./herdr.ts";
 import { LOOPBACK_LABEL } from "./expose.ts";
 import { closeProcessHub, type LinkState } from "./link.ts";
@@ -77,7 +79,14 @@ export default function piMobile(pi: ExtensionAPI): void {
 	let watching = false;
 	let offInput: (() => void) | undefined;
 
-	pi.registerFlag("remote", { type: "boolean", description: "Share this session with your phone (pi-mobile)" });
+	const sharing = sharingPolicy({
+		mode: process.env.PI_MOBILE_SHARING,
+		remote: () => pi.getFlag("remote") === true,
+		enabled: () => loadConfig().enabled,
+		setEnabled: (enabled) => saveConfig({ ...loadConfig(), enabled }),
+	});
+	const { explicit } = sharing;
+	pi.registerFlag("remote", { type: "boolean", description: explicit ? "Ignored in explicit mode; use /remote share" : "Share this session with your phone (pi-mobile)" });
 	registerHerdrBlocked(pi);
 
 	// Voice (pi-speech): dictation and voice mode in this terminal (alt+m, /dictate; /voice, alt+v), and the
@@ -113,7 +122,8 @@ export default function piMobile(pi: ExtensionAPI): void {
 	const start = (c: ExtensionContext) => {
 		if (bridge) return bridge;
 		let lastError = "";
-		const b = new Bridge(pi, c, loadConfig, linkSecret());
+		// A delayed phone reply for an old grant must never target its replacement.
+		const b = new Bridge(pi, c, loadConfig, linkSecret(), explicit ? randomId(12) : undefined);
 		b.voice = voice;
 		b.onState = (s) => {
 			footer(s);
@@ -126,7 +136,7 @@ export default function piMobile(pi: ExtensionAPI): void {
 		b.onMessage = (msg) => {
 			if (msg.t === "paired" && closePanel) {
 				closePanel();
-				ctx?.ui.notify(`Paired ${msg.device.name}. Every pi session on this machine is on your phone.`, "info");
+				ctx?.ui.notify(explicit ? `Paired ${msg.device.name}. It can control shared sessions.` : `Paired ${msg.device.name}. Every pi session on this machine is on your phone.`, "info");
 			}
 		};
 		bridge = b;
@@ -135,16 +145,12 @@ export default function piMobile(pi: ExtensionAPI): void {
 	};
 
 	const stop = () => {
+		sharing.detach();
 		bridge?.stop();
 		bridge = undefined;
 		footer(undefined);
 	};
 
-	const sharing = sharingPolicy({
-		remote: () => pi.getFlag("remote") === true,
-		enabled: () => loadConfig().enabled,
-		setEnabled: (enabled) => saveConfig({ ...loadConfig(), enabled }),
-	});
 	const sync = () => {
 		if (!ctx) return;
 		if (sharing.shouldShare()) start(ctx);
@@ -153,7 +159,8 @@ export default function piMobile(pi: ExtensionAPI): void {
 
 	pi.on("session_start", async (_e, c) => {
 		ctx = c;
-		sync();
+		if (explicit) stop();
+		else sync();
 		// Keystrokes here mean you are at the computer; the hub holds phone notifications meanwhile.
 		offInput?.();
 		offInput =
@@ -163,7 +170,7 @@ export default function piMobile(pi: ExtensionAPI): void {
 						return undefined;
 					})
 				: undefined;
-		if (!watching) {
+		if (!explicit && !watching) {
 			// `/remote` or `/remote off` in another terminal flips the machine switch; follow it.
 			watching = true;
 			watchFile(configPath(), { interval: 1500, persistent: false }, sync);
@@ -201,19 +208,29 @@ export default function piMobile(pi: ExtensionAPI): void {
 	pi.on("thinking_level_select", withBridge((b) => b.pushInfo()));
 	pi.on("session_info_changed", withBridge((b) => b.pushInfo()));
 	pi.on("session_compact", withBridge((b) => b.reset()));
-	pi.on("session_tree", withBridge((b) => b.reset()));
+	// Stop before the branch changes, even if another extension later cancels navigation.
+	if (explicit) pi.on("session_before_tree", async () => stop());
+	pi.on("session_tree", withBridge((b) => explicit ? stop() : b.reset()));
 	pi.on("ui_prompt_start", withBridge((b, e: any) => b.terminalPromptChanged(1, e.kind, e.title)));
 	pi.on("ui_prompt_end", withBridge((b, e: any) => b.terminalPromptChanged(-1, e.kind, e.title)));
 
 	pi.registerCommand("remote", {
-		description: "Use every pi session on this machine from your phone (end-to-end encrypted)",
+		description: explicit ? "Share only this conversation with /remote share" : "Use every pi session on this machine from your phone (end-to-end encrypted)",
 		getArgumentCompletions: (prefix) => {
-			const items = SUBCOMMANDS.filter((s) => s.value.startsWith(prefix.trim()));
+			const commands = explicit ? [
+				{ value: "share", label: "share", description: "Let paired phones control this conversation" },
+				...SUBCOMMANDS.map((s) => s.value === "off" ? { ...s, description: "Stop sharing this conversation" } : s),
+			] : SUBCOMMANDS;
+			const items = commands.filter((s) => s.value.startsWith(prefix.trim()));
 			return items.length ? items : null;
 		},
 		handler: async (args, c) => {
 			ctx = c;
 			const [sub = "", arg = ""] = args.trim().split(/\s+/);
+			if (explicit && sub.toLowerCase() === "share" && !arg) {
+				sharing.enable();
+				return connect(c);
+			}
 			switch (sub.toLowerCase()) {
 				case "add":
 					return addMachine(c, arg);
@@ -264,9 +281,15 @@ export default function piMobile(pi: ExtensionAPI): void {
 	}
 
 	async function linked(c: ExtensionContext, timeoutMs = 8000): Promise<Bridge | undefined> {
+		// Administration must not implicitly register a private conversation with the hub.
+		if (explicit && !sharing.shouldShare()) {
+			c.ui.notify("Private. /remote share lets all paired phones control this conversation.", "info");
+			return;
+		}
 		const b = start(c);
 		const until = Date.now() + timeoutMs;
-		while (!b.isLinked && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+		while (bridge === b && !b.isLinked && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+		if (bridge !== b) return;
 		if (b.isLinked) return b;
 		const s = b.linkState;
 		c.ui.notify(`pi-mobile: ${s.kind === "error" ? s.message : "could not reach the hub"}`, "error");
@@ -275,10 +298,11 @@ export default function piMobile(pi: ExtensionAPI): void {
 
 	/** `/remote`: connect the machine, then pair (first time) or show where things stand. */
 	async function connect(c: ExtensionCommandContext): Promise<void> {
-		sharing.enable();
+		if (!explicit) sharing.enable();
 		const b = await linked(c);
 		if (!b) return;
 		const s = await b.hubRequest<HubStatus>("status");
+		if (bridge !== b) return;
 		if (!s.devices.length) return pair(c);
 		await overview(c, s);
 	}
@@ -309,13 +333,14 @@ export default function piMobile(pi: ExtensionAPI): void {
 	}
 
 	async function pair(c: ExtensionCommandContext): Promise<void> {
-		sharing.enable();
+		if (!explicit) sharing.enable();
 		const b = await linked(c);
 		if (!b) return;
 		const pairing = await b.hubRequest<{ links: { label: string; url: string }[]; serveEnable?: string }>("pair", {});
+		if (bridge !== b) return;
 		// Phones pair only over HTTPS: no secure address yet means the fix, never a plain-HTTP code.
 		const [primary, ...others] = pairing.links.filter((l) => l.label !== LOOPBACK_LABEL);
-		const header = "Scan with your phone to use every pi session on this machine";
+		const header = explicit ? "Scan to control shared sessions on this machine" : "Scan with your phone to use every pi session on this machine";
 		if (!primary) {
 			if (c.mode !== "tui") return c.ui.notify(httpsFixText(pairing.serveEnable).join("\n"), "warning");
 			await panel(c, "Pair a phone", "any key closes", httpsFixLines(c, pairing.serveEnable).slice(1));
@@ -360,6 +385,11 @@ export default function piMobile(pi: ExtensionAPI): void {
 	}
 
 	async function off(c: ExtensionCommandContext): Promise<void> {
+		if (explicit) {
+			stop();
+			c.ui.notify("This conversation is private. Paired phones stay paired.", "info");
+			return;
+		}
 		const choice = c.hasUI
 			? await c.ui.select("Stop sharing with your phone", ["Only this session", "Every session on this machine", "Cancel"])
 			: "Every session on this machine";

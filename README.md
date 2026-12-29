@@ -45,7 +45,17 @@ That's the setup. The first time it shows a QR code: scan it, the panel closes b
 /remote settings      HTTPS address (automatic with Tailscale), port
 ```
 
-`pi --remote` shares a single session without sharing the whole machine.
+`pi --remote` shares a single running Pi process without turning on the machine switch. By default the phone follows that process across `/new` and `/resume`.
+
+### Share one conversation at a time
+
+Start Pi with `PI_MOBILE_SHARING=explicit pi`. This process starts private, ignoring both the machine switch and `--remote`. For this behavior everywhere, set the variable for **every** Pi launch. Other processes keep their own behavior. Unset the variable or set it to `machine` for the default.
+
+- `/remote share` gives **all paired devices full control** of the current conversation, including its existing history and tools. If no device is paired, it starts pairing. Pairing is still machine-wide, not a per-device grant.
+- `/remote` shows status. `/remote pair` and `/remote devices` require an already shared conversation in this mode. None of these commands starts sharing a private conversation.
+- `/remote off` stops only this share. Changing conversations, forking, reloading, quitting or starting tree navigation (even if cancelled) also ends it. To share again, run `/remote share` again. A new share has a fresh phone target, so replies to the previous target cannot be routed to it.
+
+This controls enrollment only. It does not undo delivered messages, revoke a device, restrict agent permissions, change the hub's network configuration or erase history already sent to a phone.
 
 On the phone:
 

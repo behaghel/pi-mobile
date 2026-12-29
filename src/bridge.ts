@@ -91,7 +91,10 @@ export class Bridge {
 	onState: (s: LinkState) => void = () => {};
 	onMessage: (msg: any) => void = () => {};
 
-	constructor(pi: ExtensionAPI, ctx: ExtensionContext, config: () => Config, secret: string) {
+	private readonly route: string;
+
+	constructor(pi: ExtensionAPI, ctx: ExtensionContext, config: () => Config, secret: string, route = agentId()) {
+		this.route = route;
 		this.pi = pi;
 		this.ctx = ctx;
 		this.link = new HubLink({
@@ -191,7 +194,7 @@ export class Bridge {
 		} catch {}
 		const usage = safe(() => ctx.getContextUsage());
 		return {
-			agent: agentId(),
+			agent: this.route,
 			pid: process.pid,
 			sessionId: safe(() => sm.getSessionId()) ?? "",
 			name: safe(() => this.pi.getSessionName()) || basename(ctx.cwd) || ctx.cwd,
