@@ -6,7 +6,7 @@ export const PROTOCOL = 1;
 export type Status = "idle" | "working" | "waiting";
 
 export interface AgentInfo {
-	/** Stable for the life of the pi process; survives /new, /resume and /reload. */
+	/** Phone routing key. Explicit shares use a fresh key for each grant. */
 	agent: string;
 	pid: number;
 	sessionId: string;
@@ -73,6 +73,33 @@ export type AgentEvent =
 
 /** `n`: the bridge's per-process event counter (absent on hub-generated events). */
 export type HubEvent = AgentEvent & { agent: string; seq: number; n?: number };
+
+/** Rebuild from allowed fields, never subtract known secrets from an open-ended wire object. */
+export function conversationItem(item: Item): Item | undefined {
+	const { id, ts } = item;
+	if (item.k === "user" && item.text) return { k: "user", id, ts, text: item.text, images: 0 };
+	if (item.k === "assistant") {
+		const blocks = item.blocks.flatMap((b) => b.t === "text" && typeof b.text === "string" ? [{ t: "text" as const, text: b.text }] : []);
+		if (blocks.length) return { k: "assistant", id, ts, blocks };
+	}
+	return undefined;
+}
+
+/** Only completed messages, progress and actionable dialogs enter the hub replay buffer. */
+export function conversationEvent(event: AgentEvent): AgentEvent | undefined {
+	switch (event.type) {
+		case "info": // Already projected at registration by Bridge.info().
+		case "reset":
+		case "prompt":
+			return event;
+		case "prompt_end":
+			return { type: "prompt_end", id: event.id, by: event.by };
+		case "item": {
+			const item = conversationItem(event.item);
+			return item ? { type: "item", item } : undefined;
+		}
+	}
+}
 
 export const TOOL_OUTPUT_LIMIT = 6000;
 const ARGS_LIMIT = 2000;

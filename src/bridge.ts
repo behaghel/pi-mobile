@@ -15,6 +15,8 @@ import {
 	branchToItems,
 	clip,
 	contentText,
+	conversationEvent,
+	conversationItem,
 	findImage,
 	findToolOutput,
 	type Item,
@@ -92,8 +94,11 @@ export class Bridge {
 	onMessage: (msg: any) => void = () => {};
 
 	private readonly route: string;
+	private readonly conversation: boolean;
 
 	constructor(pi: ExtensionAPI, ctx: ExtensionContext, config: () => Config, secret: string, route = agentId()) {
+		const profile = process.env.PI_MOBILE_DISCLOSURE;
+		this.conversation = profile !== undefined && profile !== "full";
 		this.route = route;
 		this.pi = pi;
 		this.ctx = ctx;
@@ -147,6 +152,8 @@ export class Bridge {
 
 	/** Asks the hub to notify subscribed phones, including locked ones. */
 	private attention(event: string, body: string, urgent: boolean): void {
+		// No rich push previews in this profile, even for an already subscribed phone.
+		if (this.conversation) return;
 		const name = this.info().name;
 		const short = name.length > 40 ? `${name.slice(0, 39)}…` : name;
 		this.link.send({ t: "attention", title: `${short} ${event}`, body, urgent });
@@ -170,7 +177,8 @@ export class Bridge {
 	private presencePending = false;
 
 	private emit(ev: AgentEvent): void {
-		this.link.send({ t: "ev", ev: { ...ev, n: eventCounter(true) } });
+		const outbound = this.conversation ? conversationEvent(ev) : ev;
+		if (outbound) this.link.send({ t: "ev", ev: { ...outbound, n: eventCounter(true) } });
 	}
 
 	// ── session info ───────────────────────────────────────────────────────────────
@@ -178,6 +186,15 @@ export class Bridge {
 	info(): AgentInfo {
 		const ctx = this.ctx;
 		const sm = ctx.sessionManager;
+		const progress = {
+			status: this.prompts.size || this.terminalPrompt ? "waiting" as const : this.status,
+			queued: safe(() => ctx.hasPendingMessages()) ?? false,
+			since: this.status === "working" && this.runStartedAt ? this.runStartedAt : undefined,
+		};
+		if (this.conversation) {
+			// Keep the wire shape without identifying the workspace or saved transcript.
+			return { agent: this.route, pid: 0, sessionId: "", name: `Conversation ${this.route.slice(0, 6)}`, cwd: "", ...progress };
+		}
 		const model = ctx.model;
 		let cost = 0;
 		let firstUser = "";
@@ -202,14 +219,12 @@ export class Bridge {
 			cwd: ctx.cwd,
 			model: model ? { provider: model.provider, id: model.id, name: model.name, reasoning: !!model.reasoning } : undefined,
 			thinking: safe(() => this.pi.getThinkingLevel()),
-			status: this.prompts.size || this.terminalPrompt ? "waiting" : this.status,
+			...progress,
 			context: usage ? { tokens: usage.tokens, window: usage.contextWindow, percent: usage.percent } : undefined,
 			cost: Math.round(cost * 10000) / 10000,
-			queued: safe(() => ctx.hasPendingMessages()) ?? false,
 			last,
 			herdr: inHerdr() || undefined,
 			spawn: process.env.PI_MOBILE_SPAWN || undefined,
-			since: this.status === "working" && this.runStartedAt ? this.runStartedAt : undefined,
 		};
 	}
 
@@ -243,7 +258,7 @@ export class Bridge {
 		this.flushStream();
 		this.pushInfo();
 		const took = Date.now() - this.runStartedAt;
-		if (!aborted && this.runStartedAt && took > 20_000) {
+		if (!this.conversation && !aborted && this.runStartedAt && took > 20_000) {
 			const last = this.lastAssistantText();
 			this.attention("finished", last || "pi is idle.", false);
 		}
@@ -265,7 +280,7 @@ export class Bridge {
 	}
 
 	messageStart(message: any): void {
-		if (message?.role !== "assistant") return;
+		if (this.conversation || message?.role !== "assistant") return;
 		this.streamKey = `s${Date.now().toString(36)}${++this.keyCounter}`;
 		this.partial = message;
 		this.emit({ type: "stream_start", key: this.streamKey, ts: Date.now() });
@@ -311,6 +326,7 @@ export class Bridge {
 	}
 
 	toolStart(id: string, name: string, args: unknown): void {
+		if (this.conversation) return;
 		const title = toolTitle(name, args);
 		this.tools.set(id, { id, name, title, output: "", lastSent: 0 });
 		this.emit({ type: "tool_start", id, name, title });
@@ -381,6 +397,20 @@ export class Bridge {
 	// ── remote requests ────────────────────────────────────────────────────────────
 
 	private async handle(m: string, p: any): Promise<unknown> {
+		// Deny alternate reads (including voice summaries) and future methods by default.
+		if (this.conversation && !["snapshot", "send", "answer", "abort"].includes(m)) {
+			throw new Error("Unavailable in the conversation profile");
+		}
+		try {
+			return await this.requestOnce(m, p);
+		} catch (error) {
+			// The hub forwards exception messages verbatim, including local Pi errors.
+			if (this.conversation) throw new Error("Conversation request failed", { cause: error });
+			throw error;
+		}
+	}
+
+	private async requestOnce(m: string, p: any): Promise<unknown> {
 		const device = p?._device as { id: string; name: string } | undefined;
 		const k = actionKey(p?._k);
 		// A repeated phone action (same key) runs once; repeats get the first outcome (issue #1).
@@ -512,10 +542,11 @@ export class Bridge {
 	}
 
 	snapshot(limit: number, before?: number) {
-		const items = branchToItems(this.ctx.sessionManager.getBranch());
+		const branch = branchToItems(this.ctx.sessionManager.getBranch());
+		const items = this.conversation ? branch.map(conversationItem).filter((item) => item !== undefined) : branch;
 		const end = before === undefined ? items.length : Math.max(0, Math.min(before, items.length));
 		const start = Math.max(0, end - limit);
-		const streaming = this.streamKey && this.partial ? messageToItem(this.partial, this.streamKey) : undefined;
+		const streaming = !this.conversation && this.streamKey && this.partial ? messageToItem(this.partial, this.streamKey) : undefined;
 		return {
 			n: eventCounter(false),
 			info: this.info(),
@@ -523,7 +554,7 @@ export class Bridge {
 			start,
 			total: items.length,
 			streaming,
-			tools: [...this.tools.values()].map((t) => ({ id: t.id, name: t.name, title: t.title, output: t.output })),
+			tools: this.conversation ? [] : [...this.tools.values()].map((t) => ({ id: t.id, name: t.name, title: t.title, output: t.output })),
 			prompts: [...this.prompts.values()].map((o) => o.prompt),
 		};
 	}

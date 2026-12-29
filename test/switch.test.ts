@@ -146,3 +146,88 @@ test("explicit sharing ignores automatic enrollment and routes replies only to t
 	await assert.rejects(send(replacement.agent), /no longer connected/);
 	assert.equal((await agents()).length, 1);
 });
+
+test("conversation disclosure filters registration, pages, live events, replay and direct reads", async (t) => {
+	const previous = process.env.PI_MOBILE_DISCLOSURE;
+	process.env.PI_MOBILE_DISCLOSURE = "conversation";
+	const phone = new Phone();
+	const h = host("", true);
+	t.after(async () => {
+		phone.close();
+		await h.fire("session_shutdown", { reason: "quit" });
+		if (previous === undefined) delete process.env.PI_MOBILE_DISCLOSURE;
+		else process.env.PI_MOBILE_DISCLOSURE = previous;
+	});
+	saveConfig({ port: await freePort(), enabled: true });
+	const assistant = { role: "assistant", model: "HIDDEN_MODEL", stopReason: "error", errorMessage: "HIDDEN_ERROR", content: [
+		{ type: "thinking", thinking: "HIDDEN_THOUGHT" }, { type: "text", text: "Visible reply" },
+		{ type: "toolCall", name: "HIDDEN_TOOL", id: "t1", arguments: { path: "HIDDEN_PATH" } },
+	] };
+	const messages = [
+		{ role: "user", content: [{ type: "text", text: "Visible request" }, { type: "image", mimeType: "image/png", data: "HIDDEN_IMAGE" }] },
+		assistant, { role: "toolResult", toolCallId: "t1", content: "HIDDEN_OUTPUT" },
+		{ role: "custom", content: "HIDDEN_CUSTOM" }, { role: "bashExecution", command: "HIDDEN_SHELL" },
+		{ role: "compactionSummary", summary: "HIDDEN_SUMMARY" }, { role: "branchSummary", summary: "HIDDEN_BRANCH" },
+	];
+	h.ctx.cwd = "/HIDDEN_DIRECTORY";
+	h.ctx.sessionManager.getBranch = () => messages.map((message, i) => ({ type: "message", id: `m${i}`, message }));
+	h.ctx.ui.confirm = () => new Promise(() => {});
+	await h.fire("session_start", { reason: "startup" });
+	await until(() => h.statuses.at(-1) === "/remote");
+	const hub = processHub()!;
+	await phone.pair(hub.createPairing().links[0].url);
+	const roster = await phone.rpc("hub");
+	const agent = roster.agents[0].agent;
+	const call = (m: string, p: unknown = {}) => phone.rpc("agent", { agent, m, p });
+	const clean = (data: unknown) => assert.ok(!JSON.stringify(data).includes("HIDDEN_"), "private marker reached the phone");
+	clean(roster);
+	const hello = await phone.stream(undefined, agent);
+	clean(hello);
+	await h.fire("agent_start");
+	await h.fire("message_start", { message: assistant });
+	await h.fire("message_update", { message: assistant, assistantMessageEvent: { type: "thinking_delta", delta: "HIDDEN_STREAM", contentIndex: 0 } });
+	await h.fire("tool_execution_start", { toolCallId: "t1", toolName: "HIDDEN_TOOL", args: { path: "HIDDEN_PATH" } });
+	h.ctx.ui.notify("HIDDEN_NOTICE");
+	const decision = h.ctx.ui.confirm("Continue?", "Proceed with the test?");
+	await until(() => phone.events.some((e) => e.type === "prompt"));
+	const page = await call("snapshot", { limit: 1 });
+	clean(page);
+	assert.equal(page.info.status, "waiting");
+	assert.equal(page.prompts[0].title, "Continue?");
+	assert.deepEqual(page.tools, []);
+	assert.equal(page.streaming, undefined);
+	assert.equal(page.total, 2);
+	assert.deepEqual(page.items[0].blocks, [{ t: "text", text: "Visible reply" }]);
+	const older = await call("snapshot", { before: page.start });
+	clean(older);
+	assert.equal(older.items[0].text, "Visible request");
+	assert.equal(older.items[0].images, 0);
+	await call("answer", { id: page.prompts[0].id, value: true });
+	assert.equal(await decision, true);
+	await call("send", { text: "Continue" });
+	assert.deepEqual(h.received, ["Continue"]);
+	h.ctx.abort = () => { throw new Error("HIDDEN_RUNTIME_ERROR"); };
+	await assert.rejects(call("abort"), /Conversation request failed/);
+	let interrupted = false;
+	h.ctx.abort = () => { interrupted = true; };
+	await call("abort");
+	assert.equal(interrupted, true);
+	for (const m of ["image", "toolOutput", "voiceStatus", "brief", "details", "commands", "spawn"]) {
+		await assert.rejects(call(m, { id: m === "image" ? "m0" : "t1", i: 0 }), /conversation profile/);
+	}
+	await h.fire("tool_execution_end", { toolCallId: "t1" });
+	for (const message of messages.slice(1)) await h.fire("message_end", { message });
+	await h.fire("message_end", { message: { role: "user", content: "End marker" } });
+	const delivered = () => phone.events.some((e) => e.item?.text === "End marker");
+	await until(delivered);
+	clean(phone.events);
+	assert.match(JSON.stringify(phone.events), /Visible reply/);
+	const seq = phone.events.find((e) => e.type === "prompt").seq;
+	phone.close();
+	phone.events.length = 0;
+	const replay = await phone.stream({ hub: hub.id, seq }, agent);
+	assert.equal(replay.resync, false);
+	await until(delivered);
+	clean(phone.events);
+	assert.match(JSON.stringify(phone.events), /Visible reply/);
+});
