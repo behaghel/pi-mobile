@@ -23,6 +23,7 @@ import { LOOPBACK_LABEL } from "./expose.ts";
 import { closeProcessHub, type LinkState } from "./link.ts";
 import type { AgentInfo } from "./protocol.ts";
 import { qrLines } from "./qr.ts";
+import { sharingPolicy } from "./sharing.ts";
 import { type Config, configPath, linkSecret, loadConfig, saveConfig, stateDir } from "./store.ts";
 import { loadVoiceConfig, speechDir } from "pi-speech/config";
 import { registerDictation } from "pi-speech/dictation";
@@ -32,11 +33,6 @@ import { registryComplete } from "pi-speech/model";
 import { agentVoiceNote } from "pi-speech/speech";
 import { httpsUrl } from "../bin/https-url.mjs";
 
-/** Set by `/remote off` → "Only this session"; lives on globalThis so it survives /new and /reload. */
-const HIDDEN = Symbol.for("pi-mobile.hidden");
-/** Set by any `/remote off`, so a `--remote` flag does not re-share the session behind the user's back. */
-const FLAG_OFF = Symbol.for("pi-mobile.flag-off");
-type G = typeof globalThis & { [HIDDEN]?: boolean; [FLAG_OFF]?: boolean };
 const SUBCOMMANDS = [
 	{ value: "pair", label: "pair", description: "Pair another device" },
 	{ value: "off", label: "off", description: "Stop sharing this session or the whole machine" },
@@ -80,7 +76,6 @@ export default function piMobile(pi: ExtensionAPI): void {
 	let closePanel: (() => void) | undefined;
 	let watching = false;
 	let offInput: (() => void) | undefined;
-	const g = globalThis as G;
 
 	pi.registerFlag("remote", { type: "boolean", description: "Share this session with your phone (pi-mobile)" });
 	registerHerdrBlocked(pi);
@@ -145,10 +140,14 @@ export default function piMobile(pi: ExtensionAPI): void {
 		footer(undefined);
 	};
 
-	const shouldShare = () => !g[HIDDEN] && (loadConfig().enabled || (pi.getFlag("remote") === true && !g[FLAG_OFF]));
+	const sharing = sharingPolicy({
+		remote: () => pi.getFlag("remote") === true,
+		enabled: () => loadConfig().enabled,
+		setEnabled: (enabled) => saveConfig({ ...loadConfig(), enabled }),
+	});
 	const sync = () => {
 		if (!ctx) return;
-		if (shouldShare()) start(ctx);
+		if (sharing.shouldShare()) start(ctx);
 		else stop();
 	};
 
@@ -274,16 +273,9 @@ export default function piMobile(pi: ExtensionAPI): void {
 		return undefined;
 	}
 
-	/** Turns the machine switch on and un-hides this session. */
-	function enable(): void {
-		g[HIDDEN] = false;
-		const cfg = loadConfig();
-		if (!cfg.enabled) saveConfig({ ...cfg, enabled: true });
-	}
-
 	/** `/remote`: connect the machine, then pair (first time) or show where things stand. */
 	async function connect(c: ExtensionCommandContext): Promise<void> {
-		enable();
+		sharing.enable();
 		const b = await linked(c);
 		if (!b) return;
 		const s = await b.hubRequest<HubStatus>("status");
@@ -317,7 +309,7 @@ export default function piMobile(pi: ExtensionAPI): void {
 	}
 
 	async function pair(c: ExtensionCommandContext): Promise<void> {
-		enable();
+		sharing.enable();
 		const b = await linked(c);
 		if (!b) return;
 		const pairing = await b.hubRequest<{ links: { label: string; url: string }[]; serveEnable?: string }>("pair", {});
@@ -371,14 +363,12 @@ export default function piMobile(pi: ExtensionAPI): void {
 		const choice = c.hasUI
 			? await c.ui.select("Stop sharing with your phone", ["Only this session", "Every session on this machine", "Cancel"])
 			: "Every session on this machine";
-		if (choice === "Only this session" || choice === "Every session on this machine") g[FLAG_OFF] = true;
 		if (choice === "Only this session") {
-			g[HIDDEN] = true;
+			sharing.hide();
 			stop();
 			c.ui.notify("This session is hidden from your phone. /remote shares it again.", "info");
 		} else if (choice === "Every session on this machine") {
-			saveConfig({ ...loadConfig(), enabled: false });
-			g[HIDDEN] = false;
+			sharing.disableMachine();
 			stop();
 			c.ui.notify("No pi session on this machine is shared now. Paired phones stay paired; /remote turns sharing back on.", "info");
 		}
